@@ -200,7 +200,8 @@ codeprism index /path/to/project --embeddings
 ```
 
 Files that git ignores are skipped. After an upgrade that changes the index format, the next run
-re-parses everything once, automatically.
+re-parses everything once, automatically. `index` rejects paths that do not exist or are not
+directories; a valid directory with no supported files still succeeds and says so.
 
 ### Querying
 
@@ -230,7 +231,9 @@ Give enough of the path to be unique (`api/utils.py`, not `utils.py`). The MCP t
 `callers`, `context`, `impact` and `summary` commands report ambiguous paths with candidate files
 and a hint to use a longer path. These CLI commands write lookup errors to stderr and exit with
 status 1 for an unindexed file, ambiguous path or unknown symbol. `callers` prints "No callers
-found" and exits successfully only when the symbol exists and has no callers.
+found" and exits successfully only when the symbol exists and has no callers. Query commands and
+`scan --all` also exit with status 1 on a project with no index, printing
+``this project is not indexed, run `codeprism index <path>` `` to stderr.
 
 ### Visualization
 
@@ -246,7 +249,7 @@ codeprism visualize /path/to/project --out graph.html
 codeprism scan payments/processor.py
 
 # Scan every indexed file in the project
-codeprism scan --all --project /path/to/project
+codeprism scan --all /path/to/project
 
 # Scan only the files changed in a git range (no index needed)
 codeprism scan . --diff HEAD~1..HEAD
@@ -254,7 +257,9 @@ codeprism scan . --diff main..feature-branch
 codeprism scan . --diff HEAD              # everything changed since HEAD, including staged files
 ```
 
-Exit codes: `0` = PASS or WARN, `2` = BLOCK (use in CI pipelines).
+Exit codes: `0` = PASS or WARN, `1` = invalid input or unindexed project, `2` = BLOCK (use in CI
+pipelines). `scan --all` exits with status 1 instead of reporting a clean scan when none of the
+indexed files could be read, and warns on stderr when some indexed files were skipped.
 
 ### Watch mode
 
