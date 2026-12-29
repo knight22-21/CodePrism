@@ -56,15 +56,23 @@ def main(
 
 
 async def _open_session(project_path: str):
-    """Open storage + graph for an already-indexed project."""
+    """Open storage + graph for an indexed project, or exit when it holds no files."""
     from .core.graph import GraphEngine
     from .core.paths import get_db_path
     from .core.storage import StorageManager
     from .query.engine import QueryEngine
 
     db_path = get_db_path(project_path)
+    not_indexed = f"this project is not indexed, run `codeprism index {project_path}`"
+    if not db_path.exists():
+        typer.echo(not_indexed, err=True)
+        raise typer.Exit(1)
     storage = StorageManager(db_path)
     await storage.initialize()
+    if not await storage.get_all_files():
+        await storage.close()
+        typer.echo(not_indexed, err=True)
+        raise typer.Exit(1)
     graph = GraphEngine()
     await graph.load_from_storage(storage)
     return QueryEngine(graph, storage), storage
@@ -159,6 +167,14 @@ async def _index(
     from .core.storage import StorageManager
     from .indexer.project_indexer import ProjectIndexer
 
+    project_path = Path(path)
+    if not project_path.exists():
+        typer.echo(f"Error: Path does not exist: {path}", err=True)
+        raise typer.Exit(1)
+    if not project_path.is_dir():
+        typer.echo(f"Error: Path is not a directory: {path}", err=True)
+        raise typer.Exit(1)
+
     langs = [lang.strip() for lang in languages.split(",")] if languages else None
     config = CodePrismConfig.load(get_project_config_path(path))
     if langs is not None:
@@ -186,6 +202,8 @@ async def _index(
             "all files were re-parsed.[/yellow]"
         )
     if result.success:
+        if result.file_count == 0:
+            console.print("[yellow]No supported files found to index.[/yellow]")
         skipped_note = (
             f" · [dim]{result.files_skipped} unchanged[/dim]" if result.files_skipped else ""
         )
@@ -1556,20 +1574,25 @@ initGraph();
 
 @app.command()
 def scan(
-    target: str = typer.Argument(..., help="File path to scan"),
+    target: str = typer.Argument(..., help="File path to scan, or project path with --all"),
     all_: bool = typer.Option(False, "--all", "-a", help="Scan all indexed files"),
     diff: str | None = typer.Option(
         None,
         "--diff",
         help="Git diff range to scan, e.g. HEAD~1..HEAD or main..feature",
     ),
-    project: str = typer.Option(".", "--project", "-p", help="Project path (for --all)"),
+    project: str = typer.Option(
+        ".",
+        "--project",
+        "-p",
+        help="Project path for --all (default: target path if it is not a file)",
+    ),
 ) -> None:
     """Run security detectors on a file (or all indexed files with --all).
 
     Examples:
         codeprism scan payments/processor.py
-        codeprism scan --all --project /path/to/repo
+        codeprism scan --all /path/to/repo
         codeprism scan . --diff HEAD~1..HEAD
     """
     asyncio.run(_scan(target, all_, diff, project))
@@ -1585,26 +1608,60 @@ async def _scan(target: str, all_: bool, diff: str | None, project: str) -> None
         return
 
     if all_:
-        engine, storage = await _open_session(project)
+        # `scan --all <project>` is a common invocation; when --project is left at
+        # its default, treat the positional target as the project path.
+        project_path = project
+        if project == "." and target != ".":
+            if Path(target).is_file():
+                typer.echo(
+                    f"Error: --all expects a project directory, not a file: {target}",
+                    err=True,
+                )
+                raise typer.Exit(1)
+            project_path = target
+        engine, storage = await _open_session(project_path)
         try:
             fm = await engine.get_file_map(limit=None)
         finally:
             await storage.close()
 
+        if not fm.entries:
+            typer.echo(
+                f"this project is not indexed, run `codeprism index {project_path}`",
+                err=True,
+            )
+            raise typer.Exit(1)
+
         total_issues = 0
+        scanned_files = 0
         for entry in fm.entries:
             try:
                 content = Path(entry.path).read_text(encoding="utf-8")
             except Exception:
                 continue
+            scanned_files += 1
             report = scanner.scan_content(content, entry.path)
             if report.issues:
                 total_issues += len(report.issues)
                 _print_scan_report(report, entry.path)
 
+        if scanned_files == 0:
+            typer.echo(
+                f"Error: No indexed files could be read for {project_path}; "
+                "refusing to report a clean scan.",
+                err=True,
+            )
+            raise typer.Exit(1)
+
+        skipped_files = len(fm.entries) - scanned_files
+        if skipped_files:
+            typer.echo(
+                f"Warning: skipped {skipped_files} indexed file(s) that could not be read.",
+                err=True,
+            )
+
         console.print(
-            f"\n[bold]Scan complete.[/bold] "
-            f"{len(fm.entries)} files · {total_issues} issue(s) found."
+            f"\n[bold]Scan complete.[/bold] {scanned_files} files · {total_issues} issue(s) found."
         )
         return
 

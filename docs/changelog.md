@@ -8,6 +8,11 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- CLI `index` now rejects nonexistent paths and file paths with an error on stderr and a non-zero
+  exit code. Query commands and `scan --all` report that a project is not indexed instead of
+  returning empty or clean results, and `scan --all` refuses to report success when no indexed
+  files could be read (warning when some files are skipped). Indexing a valid directory with no
+  supported files still succeeds and says so. (#47)
 - `get_file_map` now filters indexed files by directory and returns a sorted page of up to 200
   files by default. MCP callers can use `limit` (1-1000) and `offset`; totals cover the selected
   directory and `truncated` reports omitted files. A directory with no indexed files returns
